@@ -1,0 +1,33 @@
+[config]
+deadzone_triggers = 3000
+mouse_scale = 6114
+mouse_delay = 16
+mouse_slow_scale = 30
+deadzone_mode = axial
+deadzone = 4000
+deadzone_scale = 7
+deadzone_delay = 16
+exclusive = true
+
+[controls]
+overlay = clear
+mouse_wheel_amount = 1
+
+left_analog_up = w
+left_analog_left = a
+left_analog_down = s
+left_analog_right = d
+l3 = shift
+
+l1 = mouse_left
+r1 = mouse_right
+
+left = left
+right = right
+up = f2
+down = q
+
+x = tab
+
+start = esc
+back = f5

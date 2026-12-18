@@ -1,0 +1,10 @@
+[
+{
+  "modid": "rgdsrender",
+  "name": "RGDS Render",
+  "description": "Specialized OpenGL VBO/IBO renderer, frame-budgeted chunk builder, and memory optimizer for Anbernic RG DS Plus.",
+  "version": "1.0.0",
+  "mcversion": "1.7.10",
+  "authorList": ["RGDS Port"]
+}
+]

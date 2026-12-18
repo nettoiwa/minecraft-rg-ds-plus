@@ -1,0 +1,9 @@
+[
+  {
+    "modid": "rgdscontrols",
+    "name": "RGDS Controls",
+    "description": "Context-aware touch input for Anbernic RG DS Plus",
+    "version": "1.4.0",
+    "mcversion": "1.7.10"
+  }
+]

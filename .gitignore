@@ -1,0 +1,44 @@
+# Proprietary game files, saves, mods, and caches (NEVER commit)
+.minecraft/
+.local/
+.rgds-patch-backups/
+conf/
+libs/
+logs/
+minecraft-launcher/
+release/
+tools/
+
+# Base PortMaster files (not ours)
+1.7.10-Forge.start
+cover.png
+screenshot.png
+port.json
+minecraftjava.md
+minecraft.gptk
+*.bak
+
+# Build outputs & vendored Forge jars
+rgds-render/build/
+rgds-touch/forge-libraries/
+rgds-touch/*.so
+rgds-touch/rgds-splash
+rgds-touch/rgds-touch
+*.jar
+*.so
+*.class
+*.jsa
+
+# Release archives (upload to GitHub Releases instead)
+*.zip
+
+# Logs & internal notes
+*.log
+Launcherlog.txt
+log.txt
+argon-research.md
+astra-research.md
+
+# OS junk
+Thumbs.db
+.DS_Store

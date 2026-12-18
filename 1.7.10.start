@@ -1,0 +1,248 @@
+#!/bin/bash
+
+# PortMaster preamble
+XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+if [ -d "/opt/system/Tools/PortMaster/" ]; then
+  controlfolder="/opt/system/Tools/PortMaster"
+elif [ -d "/opt/tools/PortMaster/" ]; then
+  controlfolder="/opt/tools/PortMaster"
+elif [ -d "$XDG_DATA_HOME/PortMaster/" ]; then
+  controlfolder="$XDG_DATA_HOME/PortMaster"
+else
+  controlfolder="/roms/ports/PortMaster"
+fi
+source $controlfolder/control.txt
+[ -f "${controlfolder}/mod_${CFW_NAME}.txt" ] && source "${controlfolder}/mod_${CFW_NAME}.txt"
+get_controls
+
+# Adjust these to your paths and desired java version
+GAMEDIR=/$directory/ports/minecraftjava
+java_runtime="zulu17.54.21-ca-jre17.0.13-linux"
+gptk_filename="minecraft.gptk"
+rgds_target=0
+rgds_forge=0
+if [[ "$CFW_NAME" = BananaOS && "$DEVICE_NAME" = "Anbernic RG DS Plus" && "$DEVICE_ARCH" = aarch64 ]]; then
+    rgds_target=1
+    rgds_forge=1
+    java_runtime="zulu8.86.0.25-ca-jdk8.0.452-linux"
+fi
+
+# Logging
+> "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
+
+# Early DRM loading screen ("Загрузка... XX%") before LWJGL/SDL2 takes DRM master
+rgds_splash_pid=
+if [[ "$rgds_target" = 1 && "${MC_RGDS_SPLASH:-on}" != off && -f "$GAMEDIR/rgds-touch/rgds-splash" ]]; then
+    [ -x "$GAMEDIR/rgds-touch/rgds-splash" ] || $ESUDO chmod +x "$GAMEDIR/rgds-touch/rgds-splash" 2>/dev/null || true
+    if [ -x "$GAMEDIR/rgds-touch/rgds-splash" ]; then
+        $ESUDO "$GAMEDIR/rgds-touch/rgds-splash" "$GAMEDIR/log.txt" "$$" >/dev/null 2>&1 &
+        rgds_splash_pid=$!
+    fi
+fi
+
+# Create directory for save files
+CONFDIR="$GAMEDIR/conf/"
+$ESUDO mkdir -p "${CONFDIR}"
+
+# Mount Weston runtime
+weston_dir=/tmp/weston
+$ESUDO mkdir -p "${weston_dir}"
+weston_runtime="weston_pkg_0.2"
+if [ ! -f "$controlfolder/libs/${weston_runtime}.squashfs" ]; then
+  if [ ! -f "$controlfolder/harbourmaster" ]; then
+    pm_message "This port requires the latest PortMaster to run, please go to https://portmaster.games/ for more info."
+    sleep 5
+    exit 1
+  fi
+  $ESUDO $controlfolder/harbourmaster --quiet --no-check runtime_check "${weston_runtime}.squashfs"
+fi
+if [[ "$PM_CAN_MOUNT" != "N" ]]; then
+    $ESUDO umount "${weston_dir}"
+fi
+$ESUDO mount "$controlfolder/libs/${weston_runtime}.squashfs" "${weston_dir}"
+
+
+# Mount Java runtime
+export JAVA_HOME="/tmp/javaruntime/"
+$ESUDO mkdir -p "${JAVA_HOME}"
+if [ ! -f "$controlfolder/libs/${java_runtime}.squashfs" ]; then
+  if [ ! -f "$controlfolder/harbourmaster" ]; then
+    pm_message "This port requires the latest PortMaster to run, please go to https://portmaster.games/ for more info."
+    sleep 5
+    exit 1
+  fi
+  $ESUDO $controlfolder/harbourmaster --quiet --no-check runtime_check "${java_runtime}.squashfs"
+fi
+if [[ "$PM_CAN_MOUNT" != "N" ]]; then
+    $ESUDO umount "${JAVA_HOME}"
+fi
+$ESUDO mount "$controlfolder/libs/${java_runtime}.squashfs" "${JAVA_HOME}"
+export PATH="$JAVA_HOME/bin:$PATH"
+
+
+cd "$GAMEDIR" || exit 1
+# Start the profile only on the BananaOS model identified by PortMaster.
+rgds_jvm=()
+if [[ "$rgds_target" = 1 && "${MC_RGDS_TOUCH:-on}" != off &&
+      ! -f "$CONFDIR/rgds-touch.disabled" &&
+      -r "$GAMEDIR/rgds-touch/session.sh" ]]; then
+    gptk_filename="rgds-touch/rgds-plus.gptk"
+    if [[ "$rgds_forge" = 1 ]]; then
+        rgds_gc_opts=(
+            "-XX:+UseG1GC"
+            "-XX:MaxGCPauseMillis=15"
+            "-XX:G1HeapRegionSize=1m"
+            "-XX:InitiatingHeapOccupancyPercent=55"
+            "-XX:ParallelGCThreads=2"
+            "-XX:ConcGCThreads=1"
+            "-XX:TieredStopAtLevel=1"
+            "-XX:CICompilerCount=1"
+        )
+        if [[ -n "${RGDS_GC_OPTS:-}" ]]; then
+            read -r -a rgds_gc_opts <<< "$RGDS_GC_OPTS"
+        fi
+        rgds_jvm+=(
+            "-Drgds.port=$GAMEDIR"
+            "-Xms64M"
+            "-Xverify:none"
+            "${rgds_gc_opts[@]}"
+            "-XX:ReservedCodeCacheSize=32m"
+            "-XX:MaxMetaspaceSize=64m"
+            "-XX:CompressedClassSpaceSize=24m"
+            "-XX:MaxDirectMemorySize=64m"
+            "-XX:MinHeapFreeRatio=15"
+            "-XX:MaxHeapFreeRatio=40"
+        )
+        if [[ "${RGDS_USE_CDS:-1}" = "1" && -x /tmp/javaruntime/bin/java ]]; then
+            rgds_cds="$GAMEDIR/libs/classes.jsa"
+            if [[ ! -s "$rgds_cds" ]]; then
+                mkdir -p "$GAMEDIR/libs"
+                /tmp/javaruntime/bin/java -XX:+UnlockDiagnosticVMOptions -XX:SharedArchiveFile="$rgds_cds" -Xshare:dump >/dev/null 2>&1 || rm -f "$rgds_cds"
+            fi
+            if [[ -s "$rgds_cds" ]]; then
+                rgds_jvm+=(
+                    "-XX:+UnlockDiagnosticVMOptions"
+                    "-XX:SharedArchiveFile=$rgds_cds"
+                    "-Xshare:auto"
+                )
+            fi
+        fi
+        if [[ -n "${RGDS_EXTRA_JVM:-}" ]]; then
+            read -r -a _rgds_extra <<< "$RGDS_EXTRA_JVM"
+            rgds_jvm+=("${_rgds_extra[@]}")
+        fi
+        [[ -n "${RGDS_BENCH_WORLD:-}" ]] && rgds_jvm+=("-Drgds.bench.world=$RGDS_BENCH_WORLD")
+        [[ -n "${RGDS_BENCH_OUT:-}" ]] && rgds_jvm+=("-Drgds.bench.out=$RGDS_BENCH_OUT")
+        [[ -n "${RGDS_BENCH_LABEL:-}" ]] && rgds_jvm+=("-Drgds.bench.label=$RGDS_BENCH_LABEL")
+        [[ -n "${RGDS_BENCH_SHOT:-}" ]] && rgds_jvm+=("-Drgds.bench.screenshot=$RGDS_BENCH_SHOT")
+        [[ -n "${RGDS_BENCH_SCENARIO:-}" ]] && rgds_jvm+=("-Drgds.bench.scenario=$RGDS_BENCH_SCENARIO")
+        [[ -n "${RGDS_BENCH_SEED:-}" ]] && rgds_jvm+=("-Drgds.bench.seed=$RGDS_BENCH_SEED")
+        [[ -n "${RGDS_BENCH_WARMUP:-}" ]] && rgds_jvm+=("-Drgds.bench.warmupSec=$RGDS_BENCH_WARMUP")
+        [[ -n "${RGDS_BENCH_MEASURE:-}" ]] && rgds_jvm+=("-Drgds.bench.measureSec=$RGDS_BENCH_MEASURE")
+    else
+        source "$GAMEDIR/rgds-touch/session.sh"
+        rgds_start_touch
+    fi
+fi
+export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
+if [[ -z "${RGDS_BENCH_WORLD:-}" ]]; then
+    $GPTOKEYB2 "java" -c "$GAMEDIR/$gptk_filename" &
+fi
+
+if [[ "$DEVICE_RAM" -eq "2" ]]; then
+XMX=1G
+elif [[ "$DEVICE_RAM" -ge "3" ]]; then
+XMX=2G
+else
+XMX=320M
+fi
+
+
+
+minecraft_cp="./.minecraft/libraries/com/mojang/netty/1.8.8/netty-1.8.8.jar:./.minecraft/libraries/com/mojang/realms/1.3.5/realms-1.3.5.jar:./.minecraft/libraries/org/apache/commons/commons-compress/1.8.1/commons-compress-1.8.1.jar:./.minecraft/libraries/org/apache/httpcomponents/httpclient/4.3.3/httpclient-4.3.3.jar:./.minecraft/libraries/commons-logging/commons-logging/1.1.3/commons-logging-1.1.3.jar:./.minecraft/libraries/org/apache/httpcomponents/httpcore/4.3.2/httpcore-4.3.2.jar:./.minecraft/libraries/java3d/vecmath/1.3.1/vecmath-1.3.1.jar:./.minecraft/libraries/net/sf/trove4j/trove4j/3.0.3/trove4j-3.0.3.jar:./.minecraft/libraries/com/ibm/icu/icu4j-core-mojang/51.2/icu4j-core-mojang-51.2.jar:./.minecraft/libraries/net/sf/jopt-simple/jopt-simple/4.5/jopt-simple-4.5.jar:./.minecraft/libraries/com/paulscode/codecjorbis/20101023/codecjorbis-20101023.jar:./.minecraft/libraries/com/paulscode/codecwav/20101023/codecwav-20101023.jar:./.minecraft/libraries/com/paulscode/libraryjavasound/20101123/libraryjavasound-20101123.jar:./.minecraft/libraries/com/paulscode/librarylwjglopenal/20100824/librarylwjglopenal-20100824.jar:./.minecraft/libraries/com/paulscode/soundsystem/20120107/soundsystem-20120107.jar:./.minecraft/libraries/io/netty/netty-all/4.0.10.Final/netty-all-4.0.10.Final.jar:./.minecraft/libraries/com/google/guava/guava/15.0/guava-15.0.jar:./.minecraft/libraries/org/apache/commons/commons-lang3/3.1/commons-lang3-3.1.jar:./.minecraft/libraries/commons-io/commons-io/2.4/commons-io-2.4.jar:./.minecraft/libraries/commons-codec/commons-codec/1.9/commons-codec-1.9.jar:./.minecraft/libraries/net/java/jinput/jinput/2.0.5/jinput-2.0.5.jar:./.minecraft/libraries/net/java/jutils/jutils/1.0.0/jutils-1.0.0.jar:./.minecraft/libraries/com/google/code/gson/gson/2.2.4/gson-2.2.4.jar:./.minecraft/libraries/com/mojang/authlib/1.5.21/authlib-1.5.21.jar:./.minecraft/libraries/org/apache/logging/log4j/log4j-api/2.0-beta9/log4j-api-2.0-beta9.jar:./.minecraft/libraries/org/apache/logging/log4j/log4j-core/2.0-beta9/log4j-core-2.0-beta9.jar:./.minecraft/libraries/org/lwjgl/lwjgl/lwjgl/2.9.1/lwjgl-2.9.1.jar:./.minecraft/libraries/org/lwjgl/lwjgl/lwjgl_util/2.9.1/lwjgl_util-2.9.1.jar:./.minecraft/libraries/tv/twitch/twitch/5.16/twitch-5.16.jar:./.minecraft/versions/1.7.10/1.7.10.jar"
+minecraft_entry=(net.minecraft.client.main.Main)
+profile_args=(--username PM --version 1.7.10 --gameDir ./.minecraft --assetsDir ./.minecraft/assets --assetIndex 1.7.10  --accessToken 0 --userProperties "{}" --userType msa)
+if [[ "$rgds_forge" = 1 ]]; then
+    echo "RGDS Controls: launching Forge 1614 with Java 8"
+    # Omit unused Scala/Akka libraries and shadowed duplicate jars (guava-15, commons-lang3-3.1,
+    # duplicate jopt-simple) so FML ModDiscoverer skips ~22s of unnecessary ASM scanning.
+    minecraft_cp="./rgds-touch/forge-libraries/net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10.jar:./rgds-touch/forge-libraries/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar:./rgds-touch/forge-libraries/org/ow2/asm/asm-all/5.0.3/asm-all-5.0.3.jar:./rgds-touch/forge-libraries/lzma/lzma/0.0.1/lzma-0.0.1.jar:./rgds-touch/forge-libraries/net/sf/jopt-simple/jopt-simple/4.5/jopt-simple-4.5.jar:./rgds-touch/forge-libraries/com/google/guava/guava/17.0/guava-17.0.jar:./rgds-touch/forge-libraries/org/apache/commons/commons-lang3/3.3.2/commons-lang3-3.3.2.jar:./.minecraft/libraries/com/mojang/netty/1.8.8/netty-1.8.8.jar:./.minecraft/libraries/com/mojang/realms/1.3.5/realms-1.3.5.jar:./.minecraft/libraries/org/apache/commons/commons-compress/1.8.1/commons-compress-1.8.1.jar:./.minecraft/libraries/org/apache/httpcomponents/httpclient/4.3.3/httpclient-4.3.3.jar:./.minecraft/libraries/commons-logging/commons-logging/1.1.3/commons-logging-1.1.3.jar:./.minecraft/libraries/org/apache/httpcomponents/httpcore/4.3.2/httpcore-4.3.2.jar:./.minecraft/libraries/java3d/vecmath/1.3.1/vecmath-1.3.1.jar:./.minecraft/libraries/net/sf/trove4j/trove4j/3.0.3/trove4j-3.0.3.jar:./.minecraft/libraries/com/ibm/icu/icu4j-core-mojang/51.2/icu4j-core-mojang-51.2.jar:./.minecraft/libraries/com/paulscode/codecjorbis/20101023/codecjorbis-20101023.jar:./.minecraft/libraries/com/paulscode/codecwav/20101023/codecwav-20101023.jar:./.minecraft/libraries/com/paulscode/libraryjavasound/20101123/libraryjavasound-20101123.jar:./.minecraft/libraries/com/paulscode/librarylwjglopenal/20100824/librarylwjglopenal-20100824.jar:./.minecraft/libraries/com/paulscode/soundsystem/20120107/soundsystem-20120107.jar:./.minecraft/libraries/io/netty/netty-all/4.0.10.Final/netty-all-4.0.10.Final.jar:./.minecraft/libraries/commons-io/commons-io/2.4/commons-io-2.4.jar:./.minecraft/libraries/commons-codec/commons-codec/1.9/commons-codec-1.9.jar:./.minecraft/libraries/net/java/jinput/jinput/2.0.5/jinput-2.0.5.jar:./.minecraft/libraries/net/java/jutils/jutils/1.0.0/jutils-1.0.0.jar:./.minecraft/libraries/com/google/code/gson/gson/2.2.4/gson-2.2.4.jar:./.minecraft/libraries/com/mojang/authlib/1.5.21/authlib-1.5.21.jar:./.minecraft/libraries/org/apache/logging/log4j/log4j-api/2.0-beta9/log4j-api-2.0-beta9.jar:./.minecraft/libraries/org/apache/logging/log4j/log4j-core/2.0-beta9/log4j-core-2.0-beta9.jar:./.minecraft/libraries/org/lwjgl/lwjgl/lwjgl/2.9.1/lwjgl-2.9.1.jar:./.minecraft/libraries/org/lwjgl/lwjgl/lwjgl_util/2.9.1/lwjgl_util-2.9.1.jar:./.minecraft/libraries/tv/twitch/twitch/5.16/twitch-5.16.jar:./.minecraft/versions/1.7.10/1.7.10.jar"
+    minecraft_entry=(net.minecraft.launchwrapper.Launch --tweakClass cpw.mods.fml.common.launcher.FMLTweaker)
+    profile_args=(--username PM --version 1.7.10-Forge10.13.4.1614-1.7.10 --gameDir ./.minecraft/rgds-forge --assetsDir ./.minecraft/assets --assetIndex 1.7.10 --width 1024 --height 768 --uuid 00000000000000000000000000000000 --accessToken 0 --userProperties "{}" --userType msa)
+fi
+
+wrapped_library_path="$GAMEDIR/libs"
+app_library_path="$GAMEDIR/libs/"
+if [[ "$rgds_forge" = 1 ]]; then
+    # The existing LWJGL ARM64 native links libjawt. Java 8 stores it in an
+    # architecture-specific directory that is different from the Java 17 layout.
+    for java_lib in "${JAVA_HOME}jre/lib/aarch64" "${JAVA_HOME}lib/aarch64"; do
+        if [[ -r "$java_lib/libjawt.so" ]]; then
+            wrapped_library_path="$wrapped_library_path:$java_lib"
+            app_library_path="$wrapped_library_path"
+            break
+        fi
+    done
+fi
+
+log4j_jvm=()
+if [[ -r "$GAMEDIR/.minecraft/versions/1.7.10/log4j2.xml" ]]; then
+    log4j_jvm+=("-Dlog4j.configurationFile=file://$GAMEDIR/.minecraft/versions/1.7.10/log4j2.xml")
+fi
+
+# Boost CPU (2.0 GHz) & Mali-G52 GPU (200->800 MHz on demand) via BananaOS profile,
+# then restore BananaOS UI clocks cleanly on exit.
+rgds_saved_cpu_gov=
+rgds_saved_gpu_gov=
+rgds_restore_clocks() {
+    if [[ -x /usr/bin/banana-perf ]]; then
+        $ESUDO /usr/bin/banana-perf ui >/dev/null 2>&1 || true
+        return
+    fi
+    if [[ -n "$rgds_saved_cpu_gov" && -e /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ]]; then
+        echo "$rgds_saved_cpu_gov" | $ESUDO tee /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor >/dev/null 2>&1 || true
+    fi
+    if [[ -n "$rgds_saved_gpu_gov" && -e /sys/class/devfreq/fde60000.gpu/governor ]]; then
+        echo "$rgds_saved_gpu_gov" | $ESUDO tee /sys/class/devfreq/fde60000.gpu/governor >/dev/null 2>&1 || true
+    fi
+}
+if [[ "$rgds_target" = 1 ]]; then
+    if [[ -x /usr/bin/banana-perf ]]; then
+        $ESUDO /usr/bin/banana-perf "${RGDS_PERF_PROFILE:-superdrastic}" >/dev/null 2>&1 || true
+    else
+        if [[ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ]]; then
+            rgds_saved_cpu_gov=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || true)
+            echo performance | $ESUDO tee /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor >/dev/null 2>&1 || true
+        fi
+        if [[ -r /sys/class/devfreq/fde60000.gpu/governor ]]; then
+            rgds_saved_gpu_gov=$(cat /sys/class/devfreq/fde60000.gpu/governor 2>/dev/null || true)
+            echo simple_ondemand | $ESUDO tee /sys/class/devfreq/fde60000.gpu/governor >/dev/null 2>&1 || true
+        fi
+    fi
+    trap rgds_restore_clocks EXIT
+fi
+
+# Start Westonpack and Java
+$ESUDO env CRUSTY_GLES=31 LIBGL_NOERROR=1 LIBGL_MIPMAP=0 LIBGL_SKIPTEXCOPIES=1 LIBGL_NOHIGHP=1 LIBGL_FASTMATH=1 LIBGL_SILENTSTUB=1 WRAPPED_PRELOAD=/usr/lib64/libgbm.so.1 SEATD_VTBOUND=0 LIBSEAT_BACKEND=seatd LD_LIBRARY_PATH="$GAMEDIR/libs:$LD_LIBRARY_PATH" WRAPPED_LIBRARY_PATH="$wrapped_library_path" CRUSTY_SHOW_CURSOR=0 $weston_dir/westonwrap.sh headless noop kiosk crusty_glx_gl4es \
+PATH="$PATH" JAVA_HOME="$JAVA_HOME" XDG_DATA_HOME="$GAMEDIR" WAYLAND_DISPLAY= \ WRAPPED_LIBRARY_PATH="$app_library_path" \
+/tmp/javaruntime/bin/java -Xmx$XMX "${rgds_jvm[@]}" "${log4j_jvm[@]}" "-Dfile.encoding=UTF-8" "-Dsun.stdout.encoding=UTF-8" "-Dsun.stderr.encoding=UTF-8" "-Djava.rmi.server.useCodebaseOnly=true" "-Dcom.sun.jndi.rmi.object.trustURLCodebase=false" "-Dcom.sun.jndi.cosnaming.object.trustURLCodebase=false" "-Dlog4j2.formatMsgNoLookups=true" "-Dminecraft.client.jar=.minecraft/versions/1.7.10/1.7.10.jar" "-Duser.home=null" "-Dfml.ignoreInvalidMinecraftCertificates=true" "-Dfml.ignorePatchDiscrepancies=true" "-Djava.library.path=./.minecraft/versions/1.7.10/natives-linux-arm64" "-Dminecraft.launcher.brand=PM" "-Dminecraft.launcher.version=3.6.12" -cp "$minecraft_cp" "${minecraft_entry[@]}" "${profile_args[@]}" $SERVER
+
+# Clean up after ourselves
+weston_status=$?
+printf 'Minecraft Westonpack exit status: %s\n' "$weston_status"
+if [[ -n "${rgds_splash_pid:-}" ]]; then
+    $ESUDO kill -TERM "$rgds_splash_pid" 2>/dev/null || true
+fi
+if [[ -n "${rgds_touch_pid:-}" ]]; then
+    rgds_stop_touch || true
+fi
+$ESUDO $weston_dir/westonwrap.sh cleanup
+if [[ "$PM_CAN_MOUNT" != "N" ]]; then
+    $ESUDO umount "${weston_dir}"
+    $ESUDO umount "${JAVA_HOME}"
+fi
+rgds_restore_clocks
+if [[ "${RGDS_SKIP_PM_FINISH:-0}" != 1 ]] && command -v pm_finish >/dev/null 2>&1; then
+    pm_finish
+fi
+
