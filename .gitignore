@@ -2,7 +2,8 @@
 .minecraft/
 .local/
 .rgds-patch-backups/
-conf/
+conf/*
+!conf/rgds-touch.conf
 libs/
 logs/
 minecraft-launcher/

@@ -367,7 +367,7 @@ public final class RgdsControls {
         String gainX = "100";
         String gainY = "100";
         String swap = "0";
-        boolean usePanel = false;
+        boolean usePanel = true;
         String rotation = "0";
         if (Files.isRegularFile(config)) {
             List<String> lines = Files.readAllLines(config);

@@ -30,6 +30,60 @@ fi
 # Logging
 > "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
 
+# Create config dir and ensure lower panel is enabled by default
+CONFDIR="$GAMEDIR/conf/"
+$ESUDO mkdir -p "${CONFDIR}"
+if [[ "$rgds_target" = 1 && ! -f "$CONFDIR/rgds-touch.conf" ]]; then
+    printf 'panel=on\n' > "$CONFDIR/rgds-touch.conf" 2>/dev/null || true
+fi
+
+# Verify required original Minecraft 1.7.10 files before starting splash/Java
+rgds_show_error() {
+    local msg="$1"
+    echo "[RGDS Error] $msg"
+    if command -v pm_message >/dev/null 2>&1; then
+        pm_message "$msg"
+    fi
+    sleep 8
+    exit 1
+}
+
+rgds_missing=()
+rgds_hints=()
+MCDIR="$GAMEDIR/.minecraft"
+if [[ ! -s "$MCDIR/versions/1.7.10/1.7.10.jar" ]]; then
+    rgds_missing+=(".minecraft/versions/1.7.10/1.7.10.jar")
+    if [[ -f "$MCDIR/1.7.10.jar" || -f "$GAMEDIR/1.7.10.jar" ]]; then
+        rgds_hints+=("Found 1.7.10.jar in wrong folder (move to .minecraft/versions/1.7.10/)")
+    fi
+fi
+if [[ ! -d "$MCDIR/assets" || -z "$(ls -A "$MCDIR/assets" 2>/dev/null)" ]]; then
+    rgds_missing+=(".minecraft/assets/")
+    if [[ -d "$GAMEDIR/assets" ]]; then
+        rgds_hints+=("Found assets/ in minecraftjava/ (move to minecraftjava/.minecraft/assets/)")
+    fi
+fi
+if [[ ! -d "$MCDIR/libraries" || ! -f "$MCDIR/libraries/org/lwjgl/lwjgl/lwjgl/2.9.1/lwjgl-2.9.1.jar" || ! -f "$MCDIR/libraries/com/mojang/authlib/1.5.21/authlib-1.5.21.jar" ]]; then
+    rgds_missing+=(".minecraft/libraries/")
+    if [[ -d "$GAMEDIR/libraries" ]]; then
+        rgds_hints+=("Found libraries/ in minecraftjava/ (move to minecraftjava/.minecraft/libraries/)")
+    fi
+fi
+if [[ ${#rgds_missing[@]} -gt 0 ]]; then
+    err_msg="Missing Minecraft 1.7.10 files in minecraftjava/:\n"
+    for f in "${rgds_missing[@]}"; do
+        err_msg+="  - $f\n"
+    done
+    if [[ ${#rgds_hints[@]} -gt 0 ]]; then
+        err_msg+="\nHint:\n"
+        for h in "${rgds_hints[@]}"; do
+            err_msg+="  * $h\n"
+        done
+    fi
+    err_msg+="\nCopy original files from Minecraft 1.7.10 and relaunch."
+    rgds_show_error "$(printf '%b' "$err_msg")"
+fi
+
 # Early DRM loading screen ("Загрузка... XX%") before LWJGL/SDL2 takes DRM master
 rgds_splash_pid=
 if [[ "$rgds_target" = 1 && "${MC_RGDS_SPLASH:-on}" != off && -f "$GAMEDIR/rgds-touch/rgds-splash" ]]; then
@@ -39,10 +93,6 @@ if [[ "$rgds_target" = 1 && "${MC_RGDS_SPLASH:-on}" != off && -f "$GAMEDIR/rgds-
         rgds_splash_pid=$!
     fi
 fi
-
-# Create directory for save files
-CONFDIR="$GAMEDIR/conf/"
-$ESUDO mkdir -p "${CONFDIR}"
 
 # Mount Weston runtime
 weston_dir=/tmp/weston
